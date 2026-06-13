@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12+ (API 31) veri çıkarma kuralları.
+    Tüm yedekleme ve cihaz transferleri devre dışı bırakılmıştır.
+    Bkz: https://developer.android.com/about/versions/12/backup-restore
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Bulut yedeklemesinde hiçbir şey dahil edilmesin -->
+    </cloud-backup>
+    <device-transfer>
+        <!-- Cihaz transferinde hiçbir şey dahil edilmesin -->
+    </device-transfer>
+</data-extraction-rules>

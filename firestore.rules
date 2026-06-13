@@ -1,0 +1,68 @@
+rules_version = '2';
+
+// ═══════════════════════════════════════════════════════════════
+// Akıllı Tamircim — Firestore Güvenlik Kuralları
+// ═══════════════════════════════════════════════════════════════
+//
+// Bu dosyayı Firebase Console veya Firebase CLI ile deploy edin:
+//   firebase deploy --only firestore:rules
+//
+// ⚠️ ÖNEMLİ: Test modundan (allow read, write: if true) ÜRETİME
+//    geçerken bu kuralları MUTLAKA deploy edin.
+// ═══════════════════════════════════════════════════════════════
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─────────────────────────────────────────────────
+    // KULLANICI PROFİLLERİ
+    // ─────────────────────────────────────────────────
+    // Kullanıcılar sadece KENDİ profillerini okuyabilir/yazabilir.
+    // Başka kullanıcıların verilerine erişim YASAK.
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null && request.auth.uid == userId;
+      allow update: if request.auth != null && request.auth.uid == userId
+        // isPremium alanı sadece admin tarafından değiştirilebilir (client tarafından değil)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['isPremium'])
+            || isAdmin());
+      allow delete: if false; // Kullanıcı silme sadece admin panelinden
+
+      // Tarama geçmişi — sadece sahibi erişebilir
+      match /scan_history/{scanId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow create: if request.auth != null && request.auth.uid == userId
+          && request.resource.data.keys().hasAll(['timestamp']);
+        allow update, delete: if false; // Tarama geçmişi düzenlenemez
+      }
+    }
+
+    // ─────────────────────────────────────────────────
+    // ADMİN KOLEKSIYONU
+    // ─────────────────────────────────────────────────
+    // Okuma: Giriş yapmış herkes (admin kontrolü için)
+    // Yazma: YASAK (sadece Firebase Console veya CLI ile yönetilir)
+    match /admins/{adminId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    // ─────────────────────────────────────────────────
+    // VARSAYILAN KURAL: HER ŞEY KAPALI
+    // ─────────────────────────────────────────────────
+    // Yukarıda tanımlanmamış herhangi bir koleksiyon/döküman
+    // için okuma ve yazma TAMAMEN YASAK.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─────────────────────────────────────────────────
+    // YARDIMCI FONKSİYONLAR
+    // ─────────────────────────────────────────────────
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
+    }
+  }
+}
