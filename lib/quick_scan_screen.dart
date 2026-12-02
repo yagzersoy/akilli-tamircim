@@ -162,11 +162,9 @@ class _QuickScanScreenState extends State<QuickScanScreen> {
 
     return Scaffold(
       appBar: AppBar(title: Text(isMoto ? "Motosiklet Taraması" : "Otomobil Taraması")),
-      body: Padding(
+      body: ListView(
         padding: const EdgeInsets.all(20.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+        children: [
             // Bilgilendirme kartı
             Container(
               padding: const EdgeInsets.all(14),
@@ -236,22 +234,16 @@ class _QuickScanScreenState extends State<QuickScanScreen> {
                 child: Text(_errorMessage!, style: const TextStyle(color: Colors.redAccent)),
               ),
 
-            if (showResults && _issues.isNotEmpty)
-              Expanded(
-                child: ListView(
-                  children: [
-                    const Text("Kronik Arızalar ve Çözümler (AI)", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-                    const SizedBox(height: 10),
-                    
-                    ..._issues.map((issue) => _buildIssueCard(issue)),
-                    
-                    const SizedBox(height: 20),
-                    _buildObdStatusCard(),
-                  ],
-                ),
-              )
-          ],
-        ),
+            if (showResults && _issues.isNotEmpty) ...[
+              const Text("Kronik Arızalar ve Çözümler (AI)", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
+              const SizedBox(height: 10),
+              
+              ..._issues.map((issue) => _buildIssueCard(issue)),
+              
+              const SizedBox(height: 20),
+              _buildObdStatusCard(),
+            ],
+        ],
       ),
     );
   }

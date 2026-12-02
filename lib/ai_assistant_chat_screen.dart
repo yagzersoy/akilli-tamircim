@@ -245,6 +245,36 @@ class _AiAssistantChatScreenState extends State<AiAssistantChatScreen> {
       ),
       body: Column(
         children: [
+          // Yapay Zeka Uyarı Banner'ı
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(Icons.info_outline, color: Colors.amber.withValues(alpha: 0.85), size: 18),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    "Yapay zeka teknik konularda hata yapabilir. Lütfen kritik durumlarda doğruluğunu kontrol edin ve yetkili servise danışın.",
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.7),
+                      fontSize: 11,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           // Sesli Asistan Toggle Kartı
           Container(
             margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),

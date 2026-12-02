@@ -195,7 +195,6 @@ class _SmartMechanicScreenState extends State<SmartMechanicScreen>
   DateTime _lastUIUpdate = DateTime.now();
 
   // Otomatik hologram tetikleme — algılanan etiketlere göre
-  bool _autoGuideTriggered = false;
   DateTime? _lastAutoTrigger;
   
   // AI Analiz Durumu
@@ -533,7 +532,6 @@ class _SmartMechanicScreenState extends State<SmartMechanicScreen>
       _aiPartName = guide.partName;
       _showRepairSteps = true;
       _currentRepairStep = 0;
-      _autoGuideTriggered = true;
     });
     _updateHologramVideo();
   }
@@ -674,7 +672,6 @@ class _SmartMechanicScreenState extends State<SmartMechanicScreen>
       _currentRepairStep = 0;
       _visionUsed = false;
       _isVideoLoading = false;
-      _autoGuideTriggered = false;
       _lastAutoTrigger = null;
     });
   }

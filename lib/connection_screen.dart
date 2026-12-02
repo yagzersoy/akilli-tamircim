@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart' as fbp;
 import 'package:permission_handler/permission_handler.dart';
+import 'package:device_info_plus/device_info_plus.dart';
 
 import 'bluetooth_service.dart';
 import 'obd_connection_manager.dart';
@@ -31,21 +33,19 @@ class ConnectionScreen extends StatefulWidget {
 class _ConnectionScreenState extends State<ConnectionScreen> {
   final ObdConnectionManager _connectionManager = ObdConnectionManager();
 
-  // Seçili sekme
-  ConnectionType _selectedMethod = _isIOS ? ConnectionType.ble : ConnectionType.bluetooth;
+  // Seçili sekme: Bluetooth veya Wi-Fi
+  _ConnectionTab _selectedTab = _ConnectionTab.bluetooth;
 
   // === DURUM ===
   bool _isScanning = false;
   bool _isConnecting = false;
   String _statusMessage = '';
 
-  // === BLUETOOTH CLASSIC (ANDROID) ===
+  // === BLUETOOTH CLASSIC (ANDROID — eşleşmiş cihazlar) ===
   BluetoothService? _btService;
   List<dynamic> _pairedClassicDevices = [];
-  final List<dynamic> _discoveredClassicDevices = [];
-  StreamSubscription? _classicScanSub;
 
-  // === BLE (IOS + ANDROID) ===
+  // === BLE (hem iOS hem Android — tarama) ===
   final List<fbp.ScanResult> _discoveredBleDevices = [];
   StreamSubscription? _bleScanSub;
 
@@ -61,7 +61,6 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   @override
   void dispose() {
-    _classicScanSub?.cancel();
     _bleScanSub?.cancel();
     _ipController.dispose();
     _portController.dispose();
@@ -75,19 +74,54 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     setState(() => _statusMessage = 'İzinler kontrol ediliyor...');
 
-    Map<Permission, PermissionStatus> statuses = await [
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      Permission.locationWhenInUse,
-    ].request();
+    List<String> deniedPermissions = [];
 
-    if (!statuses.values.every((s) => s.isGranted)) {
-      setState(() => _statusMessage = 'Bluetooth ve Konum izinleri reddedildi.');
+    if (Platform.isAndroid) {
+      final androidInfo = await DeviceInfoPlugin().androidInfo;
+      final sdkInt = androidInfo.version.sdkInt;
+
+      if (sdkInt >= 31) {
+        // Android 12+ : Sadece bluetoothScan ve bluetoothConnect yeterli
+        final statuses = await [
+          Permission.bluetoothScan,
+          Permission.bluetoothConnect,
+        ].request();
+
+        for (var entry in statuses.entries) {
+          if (!entry.value.isGranted) {
+            deniedPermissions.add(entry.key.toString());
+          }
+        }
+      } else {
+        // Android 11 ve altı: Eski bluetooth + konum izni gerekli
+        final statuses = await [
+          Permission.bluetooth,
+          Permission.locationWhenInUse,
+        ].request();
+
+        for (var entry in statuses.entries) {
+          if (!entry.value.isGranted) {
+            deniedPermissions.add(entry.key.toString());
+          }
+        }
+      }
+    } else if (Platform.isIOS) {
+      final status = await Permission.bluetooth.request();
+      if (!status.isGranted) {
+        deniedPermissions.add('bluetooth');
+      }
+    }
+
+    if (deniedPermissions.isNotEmpty) {
+      debugPrint('[İzin] Reddedilen izinler: $deniedPermissions');
+      if (!mounted) return;
+      setState(() => _statusMessage = 'Bluetooth izinleri reddedildi. Lütfen ayarlardan izin verin.');
+      _showPermissionDeniedDialog();
       return;
     }
 
+    // Android'de Classic BT eşleşmiş cihazları yükle
     if (!_isIOS) {
-      // Android Classic BT Init
       _btService = _connectionManager.getBluetoothService();
       bool? isEnabled = await _btService?.isBluetoothEnabled();
       if (isEnabled != true) {
@@ -96,91 +130,128 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       await _loadPairedClassicDevices();
     }
 
-    setState(() => _statusMessage = 'Hazır. Taramayı başlatabilirsiniz.');
+    if (!mounted) return;
+    setState(() => _statusMessage = 'Hazır. Cihazlar taranıyor...');
+
+    // İzinler alındıktan sonra otomatik BLE taraması başlat
+    _startBleScan();
+  }
+
+  /// İzin reddedildiğinde kullanıcıya ayarlara gitme diyaloğu gösterir
+  void _showPermissionDeniedDialog() {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151A26),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 28),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text('Bluetooth İzni Gerekli',
+                  style: TextStyle(color: Colors.white, fontSize: 16)),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Bluetooth cihazlarını tarayabilmek ve bağlanabilmek için gerekli izinleri vermeniz gerekiyor.\n\n'
+          'Lütfen uygulama ayarlarından Bluetooth iznini açın.',
+          style: TextStyle(color: Colors.white70, fontSize: 14),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('İptal', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF007BFF),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              openAppSettings();
+            },
+            child: const Text('Ayarlara Git', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
   }
 
   // ================= TARAMA İŞLEMLERİ =================
 
-  void _startScan() {
-    if (_selectedMethod == ConnectionType.bluetooth) {
-      _startClassicScan();
-    } else if (_selectedMethod == ConnectionType.ble) {
-      _startBleScan();
-    }
-  }
-
-  void _stopScan() {
-    if (_selectedMethod == ConnectionType.bluetooth) {
-      _stopClassicScan();
-    } else if (_selectedMethod == ConnectionType.ble) {
-      _stopBleScan();
-    }
-  }
-
-  // === CLASSIC ===
-  void _startClassicScan() {
-    if (_btService == null) return;
-    setState(() {
-      _isScanning = true;
-      _discoveredClassicDevices.clear();
-      _statusMessage = 'Classic cihazlar aranıyor...';
-    });
-
-    _classicScanSub = _btService!.startDiscovery()?.listen(
-      (result) {
-        if (!_discoveredClassicDevices.any((d) => d.device.address == result.device.address)) {
-          setState(() => _discoveredClassicDevices.add(result));
-        }
-      },
-      onDone: () => setState(() { _isScanning = false; _statusMessage = 'Tarama bitti.'; }),
-      onError: (e) => setState(() { _isScanning = false; _statusMessage = 'Hata: $e'; }),
-    );
-  }
-
-  void _stopClassicScan() async {
-    await _btService?.stopDiscovery();
-    _classicScanSub?.cancel();
-    setState(() { _isScanning = false; _statusMessage = 'Tarama durduruldu.'; });
-  }
-
-  Future<void> _loadPairedClassicDevices() async {
-    if (_btService == null) return;
-    try {
-      final devices = await _btService!.getPairedDevices();
-      setState(() => _pairedClassicDevices = devices);
-    } catch (_) {}
-  }
-
-  // === BLE ===
   void _startBleScan() {
     setState(() {
       _isScanning = true;
       _discoveredBleDevices.clear();
-      _statusMessage = 'BLE cihazlar aranıyor...';
+      _statusMessage = 'Bluetooth cihazlar aranıyor...';
     });
 
     final bleService = _connectionManager.getBleService();
-    _bleScanSub = bleService.scanForDevices().listen(
+    _bleScanSub = bleService.scanForDevices(timeout: const Duration(seconds: 12)).listen(
       (result) {
-        if (!_discoveredBleDevices.any((d) => d.device.remoteId == result.device.remoteId)) {
+        // Aynı cihazı tekrar ekleme
+        final existingIndex = _discoveredBleDevices.indexWhere(
+          (d) => d.device.remoteId == result.device.remoteId,
+        );
+        if (existingIndex == -1) {
           setState(() => _discoveredBleDevices.add(result));
+        } else {
+          // Sinyal gücünü güncelle
+          setState(() => _discoveredBleDevices[existingIndex] = result);
         }
       },
-      onDone: () => setState(() { _isScanning = false; _statusMessage = 'Tarama bitti.'; }),
-      onError: (e) => setState(() { _isScanning = false; _statusMessage = 'Hata: $e'; }),
+      onDone: () {
+        if (mounted) {
+          setState(() {
+            _isScanning = false;
+            _statusMessage = _discoveredBleDevices.isEmpty && _pairedClassicDevices.isEmpty
+                ? 'Cihaz bulunamadı. Tekrar taramak için arama ikonuna basın.'
+                : 'Tarama tamamlandı. ${_discoveredBleDevices.length} cihaz bulundu.';
+          });
+        }
+      },
+      onError: (e) {
+        if (mounted) {
+          setState(() {
+            _isScanning = false;
+            _statusMessage = 'Tarama hatası: $e';
+          });
+        }
+      },
     );
   }
 
   void _stopBleScan() async {
     await _connectionManager.getBleService().stopScan();
     _bleScanSub?.cancel();
-    setState(() { _isScanning = false; _statusMessage = 'Tarama durduruldu.'; });
+    if (mounted) {
+      setState(() {
+        _isScanning = false;
+        _statusMessage = _discoveredBleDevices.isEmpty && _pairedClassicDevices.isEmpty
+            ? 'Tarama durduruldu. Cihaz bulunamadı.'
+            : 'Tarama durduruldu. ${_discoveredBleDevices.length} cihaz bulundu.';
+      });
+    }
+  }
+
+  Future<void> _loadPairedClassicDevices() async {
+    if (_btService == null) return;
+    try {
+      final devices = await _btService!.getPairedDevices();
+      if (mounted) {
+        setState(() => _pairedClassicDevices = devices);
+      }
+    } catch (_) {}
   }
 
   // ================= BAĞLANTI İŞLEMLERİ =================
 
   Future<void> _connect(dynamic device, String name, ConnectionType type) async {
-    _stopScan();
+    _stopBleScan();
     setState(() {
       _isConnecting = true;
       _statusMessage = '$name bağlanıyor...';
@@ -211,7 +282,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       } else {
         setState(() {
           _isConnecting = false;
-          _statusMessage = 'Bağlantı başarısız!';
+          _statusMessage = 'Bağlantı başarısız! Lütfen tekrar deneyin.';
         });
       }
     } catch (e) {
@@ -231,10 +302,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       appBar: AppBar(
         title: const Text('Cihaz Bağlantısı'),
         actions: [
-          if ((_selectedMethod == ConnectionType.bluetooth || _selectedMethod == ConnectionType.ble) && !_isConnecting)
+          // Bluetooth sekmesinde tarama butonu
+          if (_selectedTab == _ConnectionTab.bluetooth && !_isConnecting)
             IconButton(
-              icon: Icon(_isScanning ? Icons.stop : Icons.search, color: Colors.cyanAccent),
-              onPressed: _isScanning ? _stopScan : _startScan,
+              icon: Icon(
+                _isScanning ? Icons.stop_circle_outlined : Icons.search,
+                color: Colors.cyanAccent,
+              ),
+              tooltip: _isScanning ? 'Taramayı Durdur' : 'Cihaz Tara',
+              onPressed: _isScanning ? _stopBleScan : _startBleScan,
             ),
         ],
       ),
@@ -253,8 +329,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               ),
             ),
 
-          // Sekmeler
-          _buildMethodSelector(),
+          // Sekmeler: Bluetooth | Wi-Fi
+          _buildTabSelector(),
 
           // İçerik
           Expanded(child: _buildContent()),
@@ -263,28 +339,31 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     );
   }
 
-  Widget _buildMethodSelector() {
+  Widget _buildTabSelector() {
     return Container(
       margin: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: const Color(0xFF151A26), borderRadius: BorderRadius.circular(16)),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151A26),
+        borderRadius: BorderRadius.circular(16),
+      ),
       child: Row(
         children: [
-          if (!_isIOS)
-            _buildTab('Classic', Icons.bluetooth, ConnectionType.bluetooth),
-          _buildTab('BLE', Icons.bluetooth_connected, ConnectionType.ble),
-          _buildTab('Wi-Fi', Icons.wifi, ConnectionType.wifi),
+          _buildTab('Bluetooth', Icons.bluetooth, _ConnectionTab.bluetooth),
+          _buildTab('Wi-Fi', Icons.wifi, _ConnectionTab.wifi),
         ],
       ),
     );
   }
 
-  Widget _buildTab(String title, IconData icon, ConnectionType type) {
-    bool isSelected = _selectedMethod == type;
+  Widget _buildTab(String title, IconData icon, _ConnectionTab tab) {
+    bool isSelected = _selectedTab == tab;
     return Expanded(
       child: GestureDetector(
         onTap: () {
-          _stopScan();
-          setState(() => _selectedMethod = type);
+          if (_selectedTab != tab) {
+            if (_selectedTab == _ConnectionTab.bluetooth) _stopBleScan();
+            setState(() => _selectedTab = tab);
+          }
         },
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 14),
@@ -297,7 +376,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
             children: [
               Icon(icon, color: isSelected ? Colors.white : Colors.grey, size: 18),
               const SizedBox(width: 8),
-              Text(title, style: TextStyle(color: isSelected ? Colors.white : Colors.grey, fontWeight: FontWeight.bold, fontSize: 13)),
+              Text(
+                title,
+                style: TextStyle(
+                  color: isSelected ? Colors.white : Colors.grey,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
             ],
           ),
         ),
@@ -307,65 +393,162 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   Widget _buildContent() {
     if (_isConnecting) {
-      return const Center(child: CircularProgressIndicator(color: Colors.cyanAccent));
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(color: Colors.cyanAccent),
+            const SizedBox(height: 16),
+            Text(_statusMessage, style: const TextStyle(color: Colors.white70)),
+          ],
+        ),
+      );
     }
 
-    if (_selectedMethod == ConnectionType.bluetooth) return _buildClassicList();
-    if (_selectedMethod == ConnectionType.ble) return _buildBleList();
+    if (_selectedTab == _ConnectionTab.bluetooth) return _buildBluetoothList();
     return _buildWifiForm();
   }
 
-  // === CLASSIC LİSTE ===
-  Widget _buildClassicList() {
+  // ================= BLUETOOTH BİRLEŞİK LİSTE =================
+
+  Widget _buildBluetoothList() {
+    final bool hasAnyDevice = _pairedClassicDevices.isNotEmpty || _discoveredBleDevices.isNotEmpty;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Durum kutusu
         _buildStatusBox(),
+
+        // Taranıyor animasyonu
+        if (_isScanning)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            child: Column(
+              children: [
+                SizedBox(
+                  width: 40, height: 40,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3,
+                    color: Colors.cyanAccent.withValues(alpha: 0.7),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Bluetooth cihazlar aranıyor...',
+                  style: TextStyle(color: Colors.white54, fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+
+        // --- Android Eşleşmiş Classic Cihazlar ---
         if (_pairedClassicDevices.isNotEmpty) ...[
           _buildSectionTitle('Eşleşmiş Cihazlar', Icons.link, Colors.greenAccent),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Daha önce telefonunuzla eşleştirilmiş OBD cihazları',
+              style: TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          ),
           ..._pairedClassicDevices.map((d) => _buildDeviceTile(
-            name: d.name ?? 'Bilinmeyen',
-            subtitle: d.address,
+            name: d.name ?? 'Bilinmeyen Cihaz',
+            subtitle: d.address ?? '',
             icon: Icons.bluetooth,
+            signalIcon: Icons.link,
+            signalColor: Colors.greenAccent,
             onTap: () => _connect(d, d.name ?? 'Bilinmeyen', ConnectionType.bluetooth),
           )),
+          const SizedBox(height: 20),
         ],
-        if (_discoveredClassicDevices.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          _buildSectionTitle('Keşfedilen Cihazlar', Icons.radar, Colors.orange),
-          ..._discoveredClassicDevices.map((r) => _buildDeviceTile(
-            name: r.device.name ?? 'Bilinmeyen',
-            subtitle: '${r.device.address} (Sinyal: ${r.rssi} dBm)',
-            icon: Icons.bluetooth_searching,
-            onTap: () => _connect(r.device, r.device.name ?? 'Bilinmeyen', ConnectionType.bluetooth),
-          )),
-        ],
-        _buildDemoButton(),
-      ],
-    );
-  }
 
-  // === BLE LİSTE ===
-  Widget _buildBleList() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        _buildStatusBox(),
+        // --- BLE Taranan Cihazlar ---
         if (_discoveredBleDevices.isNotEmpty) ...[
-          _buildSectionTitle('BLE Cihazları', Icons.bluetooth_connected, Colors.cyanAccent),
-          ..._discoveredBleDevices.map((r) => _buildDeviceTile(
-            name: r.device.platformName.isNotEmpty ? r.device.platformName : 'Bilinmeyen BLE Cihazı',
-            subtitle: '${r.device.remoteId} (Sinyal: ${r.rssi} dBm)',
-            icon: Icons.devices,
-            onTap: () => _connect(r.device, r.device.platformName.isNotEmpty ? r.device.platformName : 'BLE Cihazı', ConnectionType.ble),
-          )),
+          _buildSectionTitle('Bulunan Cihazlar', Icons.radar, Colors.cyanAccent),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Yakındaki Bluetooth cihazları (OBD2 / ELM327)',
+              style: TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          ),
+          ..._discoveredBleDevices.map((r) {
+            final name = r.device.platformName.isNotEmpty
+                ? r.device.platformName
+                : 'Bilinmeyen BLE Cihazı';
+            final rssi = r.rssi;
+            return _buildDeviceTile(
+              name: name,
+              subtitle: '${r.device.remoteId}  •  Sinyal: $rssi dBm',
+              icon: Icons.bluetooth_connected,
+              signalIcon: _getSignalIcon(rssi),
+              signalColor: _getSignalColor(rssi),
+              onTap: () => _connect(
+                r.device,
+                name,
+                ConnectionType.ble,
+              ),
+            );
+          }),
         ],
+
+        // Cihaz bulunamadıysa yardım mesajı
+        if (!_isScanning && !hasAnyDevice)
+          _buildEmptyState(),
+
+        // Demo butonu
         _buildDemoButton(),
       ],
     );
   }
 
-  // === Wİ-Fİ FORM ===
+  Widget _buildEmptyState() {
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 20),
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151A26),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        children: [
+          Icon(Icons.bluetooth_disabled, size: 48, color: Colors.white.withValues(alpha: 0.3)),
+          const SizedBox(height: 16),
+          const Text(
+            'Bluetooth cihaz bulunamadı',
+            style: TextStyle(color: Colors.white70, fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            '• OBD2 cihazınızın açık olduğundan emin olun\n'
+            '• Cihazı araca takın ve LED\'in yandığını kontrol edin\n'
+            '• Telefonunuzun Bluetooth\'u açık olmalı\n'
+            '• Tekrar taramak için üstteki 🔍 ikonuna basın',
+            style: TextStyle(color: Colors.white38, fontSize: 13, height: 1.6),
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF007BFF),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              icon: const Icon(Icons.search, color: Colors.white),
+              label: const Text('Tekrar Tara', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              onPressed: _startBleScan,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ================= Wİ-Fİ FORM =================
+
   Widget _buildWifiForm() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -420,12 +603,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     );
   }
 
+  // ================= ORTAK WIDGET'LAR =================
+
   Widget _buildStatusBox() {
     if (_statusMessage.isEmpty) return const SizedBox.shrink();
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(color: const Color(0xFF151A26), borderRadius: BorderRadius.circular(15), border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3))),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151A26),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3)),
+      ),
       child: Row(
         children: [
           Icon(_isScanning ? Icons.radar : Icons.info_outline, color: Colors.cyanAccent),
@@ -439,22 +628,57 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   Widget _buildSectionTitle(String title, IconData icon, Color color) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(children: [Icon(icon, color: color, size: 18), const SizedBox(width: 8), Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color))]),
+      child: Row(
+        children: [
+          Icon(icon, color: color, size: 18),
+          const SizedBox(width: 8),
+          Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color)),
+        ],
+      ),
     );
   }
 
-  Widget _buildDeviceTile({required String name, required String subtitle, required IconData icon, required VoidCallback onTap}) {
+  Widget _buildDeviceTile({
+    required String name,
+    required String subtitle,
+    required IconData icon,
+    required IconData signalIcon,
+    required Color signalColor,
+    required VoidCallback onTap,
+  }) {
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
-      decoration: BoxDecoration(color: const Color(0xFF151A26), borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151A26),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+      ),
       child: ListTile(
-        leading: Icon(icon, color: Colors.cyanAccent),
-        title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-        subtitle: Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        leading: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: signalColor.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, color: signalColor, size: 22),
+        ),
+        title: Text(
+          name,
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+        ),
+        subtitle: Text(
+          subtitle,
+          style: const TextStyle(color: Colors.grey, fontSize: 11),
+        ),
         trailing: ElevatedButton(
-          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF007BFF), padding: const EdgeInsets.symmetric(horizontal: 16)),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF007BFF),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
           onPressed: onTap,
-          child: const Text('Bağlan', style: TextStyle(color: Colors.white, fontSize: 12)),
+          child: const Text('Bağlan', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
         ),
       ),
     );
@@ -475,4 +699,23 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       ),
     );
   }
+
+  // ================= YARDIMCI METODLAR =================
+
+  /// Sinyal gücüne göre ikon döndür
+  IconData _getSignalIcon(int rssi) {
+    if (rssi >= -60) return Icons.signal_cellular_4_bar;
+    if (rssi >= -75) return Icons.signal_cellular_alt;
+    return Icons.signal_cellular_alt_1_bar;
+  }
+
+  /// Sinyal gücüne göre renk döndür
+  Color _getSignalColor(int rssi) {
+    if (rssi >= -60) return Colors.greenAccent;
+    if (rssi >= -75) return Colors.orangeAccent;
+    return Colors.redAccent;
+  }
 }
+
+/// Bağlantı sekmesi
+enum _ConnectionTab { bluetooth, wifi }

@@ -24,6 +24,7 @@ class MyApp extends StatelessWidget {
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF0B111E),
         appBarTheme: const AppBarTheme(
+          
           backgroundColor: Colors.transparent,
           elevation: 0,
           centerTitle: true,
